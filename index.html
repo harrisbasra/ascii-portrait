@@ -12,11 +12,15 @@ html,body{margin:0;height:100%;background:#050507;overflow:hidden}
 canvas{position:fixed;inset:0;width:100%;height:100%;display:block;cursor:crosshair;touch-action:none}
 #hint{position:fixed;left:0;right:0;bottom:max(22px,env(safe-area-inset-bottom));text-align:center;color:#a5a5ae;font:12px/1.4 ui-monospace,Menlo,Consolas,monospace;pointer-events:none;opacity:0;transition:opacity 1.2s}
 #hint.on{opacity:1}
+#bar{position:fixed;left:50%;bottom:max(14px,env(safe-area-inset-bottom));transform:translateX(-50%);display:flex;gap:6px;pointer-events:none}
+#bar span{width:34px;height:2px;background:#ffffff2e;overflow:hidden}
+#bar i{display:block;height:100%;background:#fff;opacity:.8;transform:scaleX(0);transform-origin:left}
 </style>
 </head>
 <body>
 <canvas id="c" role="img" aria-label="A portrait drawn in ASCII characters of someone standing by a mountain river"></canvas>
-<div id="hint">click or tap</div>
+<div id="hint"></div>
+<div id="bar" aria-hidden="true"><span><i></i></span><span><i></i></span><span><i></i></span></div>
 <script src="maps.js"></script>
 <script>
 (async()=>{
@@ -28,11 +32,15 @@ const RAMP=" .`:-=+*coaxe#%&8B@";
 const VS=`
 precision highp float;
 attribute vec2 g; attribute vec4 r;
-uniform sampler2D A,B; uniform vec4 cA,cB; uniform vec2 res,box,mouse,cell;
-uniform float mixv,scat,t,zoom,push,n;
+uniform sampler2D A,B,R; uniform vec4 cA,cB; uniform vec2 res,box,mouse,cell;
+uniform float wa,wb,mixv,scat,t,zoom,push,n;
 varying float ch,al;
 void main(){
-  float a=texture2D(A,cA.xy+g*cA.zw).r, b=texture2D(B,cB.xy+g*cB.zw).r;
+  // the river drifts sideways; the water map keeps the person and the banks still
+  float w=texture2D(R,g).r;
+  vec2 fl=w*vec2(.006*sin(g.y*95.+t*1.1)+.004*sin(g.y*41.-t*.7+g.x*9.),.0025*sin(g.x*34.+t*1.5+g.y*60.));
+  float gl=1.+w*.4*sin(g.x*22.-t*1.6+sin(g.y*70.+t*.5)*2.5);
+  float a=texture2D(A,cA.xy+g*cA.zw+fl*wa).r*mix(1.,gl,wa), b=texture2D(B,cB.xy+g*cB.zw+fl*wb).r*mix(1.,gl,wb);
   float k=smoothstep(0.,1.,clamp(mixv*1.5-r.x*.5,0.,1.));
   float l=mix(a,b,k);
   vec2 e=smoothstep(vec2(0.),vec2(.025),g)*smoothstep(vec2(0.),vec2(.025),1.-g);
@@ -53,7 +61,7 @@ void main(){
   float flick=step(.985,fract(r.w*91.7+floor(t*5.+r.x*9.)*.317));
   float lit=smoothstep(.02,.1,l);
   ch=floor(clamp(mix(idx+(r.z-.5)*.9+flick*3.*lit,2.+r.w*(n-3.),s*.8),0.,n-1.)+.5);
-  al=mix(pow(l,.75)*1.08,.2+.55*r.w,s*.85);
+  al=mix(pow(l,.66)*1.3,.2+.55*r.w,s*.85);
 }`;
 const FS=`
 precision mediump float;
@@ -71,21 +79,21 @@ gl.linkProgram(pr);
 if(!gl.getProgramParameter(pr,gl.LINK_STATUS))throw Error(gl.getProgramInfoLog(pr));
 gl.useProgram(pr);
 const U=k=>gl.getUniformLocation(pr,k),u={};
-for(const k of['A','B','F','cA','cB','res','box','mouse','cell','mixv','scat','t','zoom','push','n'])u[k]=U(k);
+for(const k of['A','B','F','R','wa','wb','cA','cB','res','box','mouse','cell','mixv','scat','t','zoom','push','n'])u[k]=U(k);
 const load=s=>new Promise((y,n)=>{const i=new Image;i.onload=()=>y(i);i.onerror=n;i.src=s});
 function tex(unit,src){
   gl.activeTexture(gl.TEXTURE0+unit);gl.bindTexture(gl.TEXTURE_2D,gl.createTexture());
   for(const[a,b]of[[gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE],[gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE],[gl.TEXTURE_MIN_FILTER,gl.LINEAR],[gl.TEXTURE_MAG_FILTER,gl.LINEAR]])gl.texParameteri(gl.TEXTURE_2D,a,b);
   if(src)gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,gl.RGBA,gl.UNSIGNED_BYTE,src)}
-const[ei,fi]=await Promise.all([load(MAPS.photo),load(MAPS.eyes)]);
-tex(0,ei);tex(1,fi);tex(2,null);
-gl.uniform1i(u.A,0);gl.uniform1i(u.B,1);gl.uniform1i(u.F,2);gl.uniform1f(u.n,RAMP.length);
+const maps=await Promise.all(['photo','face','eyes','water'].map(k=>load(MAPS[k])));
+maps.forEach((m,i)=>tex(i,m));tex(4,null);
+gl.uniform1i(u.R,3);gl.uniform1i(u.F,4);gl.uniform1f(u.n,RAMP.length);
 gl.enable(gl.BLEND);gl.blendFunc(gl.ONE,gl.ONE);gl.clearColor(.02,.02,.027,1);
 const buf=gl.createBuffer();gl.bindBuffer(gl.ARRAY_BUFFER,buf);
 const lg=gl.getAttribLocation(pr,'g'),lr=gl.getAttribLocation(pr,'r');
 gl.enableVertexAttribArray(lg);gl.enableVertexAttribArray(lr);
 gl.vertexAttribPointer(lg,2,gl.FLOAT,false,24,0);gl.vertexAttribPointer(lr,4,gl.FLOAT,false,24,8);
-let count=0,W,H,D;
+let count=0,W,H,D,crops;
 function crop(cx,cy,w,asp){ // window of the source map, in 0..1 units, kept inside the map
   let h=w/asp;if(h>1){h=1}
   return[Math.min(Math.max(cx-w/2,0),1-w),Math.min(Math.max(cy-h/2,0),1-h),w,h]}
@@ -105,34 +113,38 @@ function layout(){
   x.fillStyle='#000';x.fillRect(0,0,fc.width,px);x.fillStyle='#fff';x.textAlign='center';x.textBaseline='middle';
   x.font=`bold ${px*.98}px Menlo,Consolas,"DejaVu Sans Mono",monospace`;
   [...RAMP].forEach((c,i)=>x.fillText(c,(i+.5)*px,px*.53));
-  gl.activeTexture(gl.TEXTURE2);gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,gl.RGBA,gl.UNSIGNED_BYTE,fc);
+  gl.activeTexture(gl.TEXTURE4);gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,gl.RGBA,gl.UNSIGNED_BYTE,fc);
   gl.uniform2f(u.res,W*D,H*D);gl.uniform2f(u.box,bw*D,bh*D);gl.uniform2f(u.cell,cw*D,chh*D);
-  gl.uniform4f(u.cA,0,0,1,1);
-  gl.uniform4f(u.cB,...crop(.47,.48,.8,asp));
+  crops=[[0,0,1,1],[0,0,1,1],crop(.47,.48,.8,asp)];
 }
 layout();addEventListener('resize',layout);
 let mx=0,my=0,tp=0,push=0;
 addEventListener('pointermove',e=>{mx=(e.clientX-W/2)*D;my=(e.clientY-H/2)*D;tp=1});
 document.addEventListener('pointerleave',()=>tp=0);
 addEventListener('pointerup',e=>{if(e.pointerType!=='mouse')tp=0});
-// scene: 0 whole photo, 1 eyes close-up
+// scene: 0 whole photo, 1 portrait, 2 eyes. Each one moves on by itself after HOLD seconds.
+const HOLD=[7,6,5.5],INTRO=7.5,bars=[...document.querySelectorAll('#bar i')];
 let scene=0,from=0,t0=performance.now(),intro=true;
-const next=()=>{const e=(performance.now()-t0)/1e3;if(e<(intro?4:3))return;from=scene;scene=1-scene;t0=performance.now();intro=false;hint.className=''};
+const next=()=>{const e=(performance.now()-t0)/1e3;if(e<1.8)return;from=scene;scene=(scene+1)%3;t0=performance.now();intro=false;hint.className=''};
 addEventListener('click',next);
 addEventListener('keydown',e=>{if(e.key===' '||e.key==='Enter'){e.preventDefault();next()}});
-setTimeout(()=>{hint.className='on';setTimeout(()=>hint.className='',5000)},5500);
 const ease=x=>{x=Math.min(Math.max(x,0),1);return x*x*(3-2*x)};
 function frame(now){
   const e=(now-t0)/1e3;let sc,m;
-  if(calm){sc=0;m=from+(scene-from)*ease(e/1.2)}
-  else if(intro){sc=1-ease((e-1)/2.8);m=0}
-  else{sc=e<.9?ease(e/.9):1-ease((e-1.1)/2.2);m=e<1?from:scene}
-  if(scene===1&&e>10)next(); // the close-up always returns to the photo
+  if(calm){sc=0;m=ease(e/1.2)}
+  else if(intro){sc=1-ease((e-.2)/1.7);m=1}
+  else{sc=e<.6?ease(e/.6):1-ease((e-.65)/1.5);m=e<.62?0:1}
+  const len=intro?INTRO:HOLD[scene];
+  bars.forEach((b,i)=>b.style.transform=`scaleX(${i===scene?Math.min(e/len,1):0})`);
+  gl.uniform1i(u.A,from);gl.uniform1i(u.B,scene);
+  gl.uniform4f(u.cA,...crops[from]);gl.uniform4f(u.cB,...crops[scene]);
+  gl.uniform1f(u.wa,from===0&&!calm?1:0);gl.uniform1f(u.wb,scene===0&&!calm?1:0);
   push+=((calm?0:tp)-push)*.08;
   gl.uniform1f(u.scat,sc);gl.uniform1f(u.mixv,m);gl.uniform1f(u.t,calm?0:now/1e3);
-  gl.uniform1f(u.zoom,calm?1:1+.04*ease((e-3)/12));
+  gl.uniform1f(u.zoom,calm?1:1+.04*ease((e-1.5)/6));
   gl.uniform2f(u.mouse,mx,my);gl.uniform1f(u.push,push);
   gl.clear(gl.COLOR_BUFFER_BIT);gl.drawArrays(gl.POINTS,0,count);
+  if(e>len)next();
   requestAnimationFrame(frame)}
 requestAnimationFrame(frame);
 })().catch(e=>{console.error('ascii',e)});
